@@ -205,8 +205,9 @@
         }
       }
 
-      const grayBarY = offsetY + CONFIG.squaresY * sqPx + (actualExtraBottomMM * 0.18);
-      const grayBarH = actualExtraBottomMM * 0.82;
+      const grayBarY = offsetY + CONFIG.squaresY * sqPx + (actualExtraBottomMM * 0.18) * ppmm;
+      const grayBarH = (actualExtraBottomMM * 0.82) * ppmm;
+      
       for (let c = 0; c < 5; c++) {
         const gx = offsetX + c * sqPx;
         ctx.fillStyle = GRAY_STEPS[c];
