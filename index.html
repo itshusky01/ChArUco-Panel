@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ChArUco 标定板</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      background-color: #ffffff;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #board-container {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+    }
+    canvas {
+      display: block;
+      image-rendering: pixelated;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 20px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 100;
+      backdrop-filter: blur(4px);
+      transition: opacity 0.25s ease;
+    }
+    #hud.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    button {
+      background: #007aff;
+      color: #fff;
+      border: none;
+      padding: 5px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:active {
+      opacity: 0.8;
+    }
+    #wake-status {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ff3b30;
+    }
+    #wake-status.active {
+      background: #34c759;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="hud">
+    <span id="wake-status" title="屏幕常亮状态"></span>
+    <span id="spec-info">加载中...</span>
+    <button id="btn-start">全屏并常亮</button>
+  </div>
+
+  <div id="board-container">
+    <canvas id="charuco-canvas"></canvas>
+  </div>
+
+  <script>
+    const CONFIG = {
+      squaresX: 5,
+      squaresY: 7, 
+      squareLengthMM: 11.0,
+      markerLengthMM: 8.2,
+      marginMM: 4.0
+    };
+
+    const DICT_4X4_50 = [
+      [1,0,1,0, 1,1,0,0, 0,0,1,1, 0,1,0,1], // ID 0
+      [0,1,0,1, 1,0,1,0, 0,1,0,1, 1,0,1,0], // ID 1
+      [1,1,0,0, 0,1,1,0, 1,0,0,1, 0,0,1,1], // ID 2
+      [0,0,1,1, 1,0,0,1, 0,1,1,0, 1,1,0,0], // ID 3
+      [1,0,0,1, 0,0,1,1, 1,1,0,0, 0,1,1,0], // ID 4
+      [0,1,1,0, 1,1,0,0, 0,0,1,1, 1,0,0,1], // ID 5
+      [1,1,1,0, 0,1,0,0, 1,0,1,1, 0,0,0,1], // ID 6
+      [0,0,0,1, 1,0,1,1, 0,1,0,0, 1,1,1,0], // ID 7
+      [1,0,1,1, 0,0,0,1, 1,1,1,0, 0,1,0,0], // ID 8
+      [0,1,0,0, 1,1,1,0, 0,0,0,1, 1,0,1,1], // ID 9
+      [1,1,0,1, 1,0,0,0, 0,1,1,1, 0,0,1,0], // ID 10
+      [0,0,1,0, 0,1,1,1, 1,0,0,0, 1,1,0,1], // ID 11
+      [1,0,0,0, 1,1,1,0, 0,0,0,1, 0,1,1,1], // ID 12
+      [0,1,1,1, 0,0,0,1, 1,1,1,0, 1,0,0,0], // ID 13
+      [1,1,1,1, 0,0,0,0, 1,1,1,1, 0,0,0,0], // ID 14
+      [0,0,0,0, 1,1,1,1, 0,0,0,0, 1,1,1,1], // ID 15
+      [1,0,1,0, 0,1,0,1, 1,0,1,0, 0,1,0,1], // ID 16
+      [0,1,0,1, 0,1,0,1, 1,0,1,0, 1,0,1,0]  // ID 17
+    ];
+
+    function getPhysicalPixelsPerMM() {
+      const probe = document.createElement('div');
+      probe.style.width = '100mm';
+      probe.style.height = '100mm';
+      probe.style.position = 'absolute';
+      probe.style.left = '-9999px';
+      document.body.appendChild(probe);
+      const cssWidth = probe.getBoundingClientRect().width;
+      document.body.removeChild(probe);
+
+      const dpr = window.devicePixelRatio || 1;
+      return (cssWidth / 100) * dpr;
+    }
+
+    function renderBoard() {
+      const canvas = document.getElementById('charuco-canvas');
+      const ctx = canvas.getContext('2d');
+      const dpr = window.devicePixelRatio || 1;
+      const ppmm = getPhysicalPixelsPerMM();
+
+      const totalWidthMM = CONFIG.squaresX * CONFIG.squareLengthMM + CONFIG.marginMM * 2;
+      const totalHeightMM = CONFIG.squaresY * CONFIG.squareLengthMM + CONFIG.marginMM * 2;
+
+      const screenWidthMM = (window.innerWidth * dpr) / ppmm;
+      const screenHeightMM = (window.innerHeight * dpr) / ppmm;
+      let scale = 1.0;
+      if (totalWidthMM > screenWidthMM || totalHeightMM > screenHeightMM) {
+        scale = Math.min(screenWidthMM / totalWidthMM, screenHeightMM / totalHeightMM) * 0.96;
+      }
+
+      const actualSquareMM = CONFIG.squareLengthMM * scale;
+      const actualMarkerMM = CONFIG.markerLengthMM * scale;
+      const actualMarginMM = CONFIG.marginMM * scale;
+
+      const canvasPhysW = Math.round((CONFIG.squaresX * actualSquareMM + actualMarginMM * 2) * ppmm);
+      const canvasPhysH = Math.round((CONFIG.squaresY * actualSquareMM + actualMarginMM * 2) * ppmm);
+
+      canvas.width = canvasPhysW;
+      canvas.height = canvasPhysH;
+      canvas.style.width = (canvasPhysW / dpr) + 'px';
+      canvas.style.height = (canvasPhysH / dpr) + 'px';
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvasPhysW, canvasPhysH);
+
+      const offsetPx = actualMarginMM * ppmm;
+      const sqPx = actualSquareMM * ppmm;
+      const mkPx = actualMarkerMM * ppmm;
+      const mkPadPx = (sqPx - mkPx) / 2;
+
+      let markerId = 0;
+
+      for (let r = 0; r < CONFIG.squaresY; r++) {
+        for (let c = 0; c < CONFIG.squaresX; c++) {
+          const x = offsetPx + c * sqPx;
+          const y = offsetPx + r * sqPx;
+
+          const isBlackSquare = ((r + c) % 2 === 0);
+
+          if (isBlackSquare) {
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(Math.round(x), Math.round(y), Math.round(sqPx), Math.round(sqPx));
+          } else {
+            if (markerId < DICT_4X4_50.length) {
+              const bits = DICT_4X4_50[markerId];
+              const cellPx = mkPx / 6;
+              const startX = x + mkPadPx;
+              const startY = y + mkPadPx;
+
+              ctx.fillStyle = '#000000';
+              ctx.fillRect(Math.round(startX), Math.round(startY), Math.round(mkPx), Math.round(mkPx));
+
+              ctx.fillStyle = '#ffffff';
+              for (let br = 0; br < 4; br++) {
+                for (let bc = 0; bc < 4; bc++) {
+                  if (bits[br * 4 + bc] === 1) {
+                    ctx.fillRect(
+                      Math.round(startX + (bc + 1) * cellPx),
+                      Math.round(startY + (br + 1) * cellPx),
+                      Math.ceil(cellPx),
+                      Math.ceil(cellPx)
+                    );
+                  }
+                }
+              }
+              markerId++;
+            }
+          }
+        }
+      }
+
+      document.getElementById('spec-info').textContent =
+        `${CONFIG.squaresX}×${CONFIG.squaresY} | 格宽 ${actualSquareMM.toFixed(1)}mm | 码宽 ${actualMarkerMM.toFixed(1)}mm`;
+    }
+
+    let wakeLock = null;
+    async function enableFullAndWake() {
+      const docEl = document.documentElement;
+      if (!document.fullscreenElement && docEl.requestFullscreen) {
+        try {
+          await docEl.requestFullscreen();
+        } catch (err) {
+          console.warn('全屏请求被拦截:', err);
+        }
+      }
+
+      if ('wakeLock' in navigator) {
+        try {
+          wakeLock = await navigator.wakeLock.request('screen');
+          document.getElementById('wake-status').classList.add('active');
+          wakeLock.addEventListener('release', () => {
+            document.getElementById('wake-status').classList.remove('active');
+          });
+        } catch (err) {
+          console.warn('屏幕常亮请求失败:', err);
+        }
+      }
+
+      setTimeout(() => {
+        document.getElementById('hud').classList.add('hidden');
+      }, 1500);
+    }
+
+    document.getElementById('btn-start').addEventListener('click', (e) => {
+      e.stopPropagation();
+      enableFullAndWake();
+    });
+
+    document.body.addEventListener('click', () => {
+      const hud = document.getElementById('hud');
+      hud.classList.toggle('hidden');
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (wakeLock !== null && document.visibilityState === 'visible') {
+        enableFullAndWake();
+      }
+    });
+
+    window.addEventListener('resize', renderBoard);
+    window.addEventListener('load', renderBoard);
+  </script>
+</body>
+</html>
