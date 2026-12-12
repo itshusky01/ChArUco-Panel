@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>ChArUco</title>
+  <title>ChArUco-ISP</title>
   <style>
     * {
       box-sizing: border-box;
@@ -49,7 +49,8 @@
       squaresY: 7,
       squareLengthMM: 11.0,
       markerLengthMM: 8.2,
-      marginMM: 4.0
+      marginMM: 4.0,
+      pulseIntervalMs: 450
     };
 
     const DICT_4X4_50 = [
@@ -73,6 +74,17 @@
       [0,1,0,1, 0,1,0,1, 1,0,1,0, 1,0,1,0]
     ];
 
+    const COLOR_STATES = [
+      { patch: '#ffffff', codeBits: [1, 0, 0, 0] },
+      { patch: '#ff0000', codeBits: [0, 1, 0, 0] },
+      { patch: '#00ff00', codeBits: [0, 0, 1, 0] },
+      { patch: '#0000ff', codeBits: [0, 0, 0, 1] }
+    ];
+
+    const GRAY_STEPS = ['#000000', '#404040', '#808080', '#bfbfbf', '#ffffff'];
+
+    let stateIdx = 0;
+
     function getPhysicalPixelsPerMM() {
       const probe = document.createElement('div');
       probe.style.width = '100mm';
@@ -92,9 +104,12 @@
       const ctx = canvas.getContext('2d');
       const dpr = window.devicePixelRatio || 1;
       const ppmm = getPhysicalPixelsPerMM();
+      const state = COLOR_STATES[stateIdx];
 
+      const extraTopMM = CONFIG.squareLengthMM * 2.2;
+      const extraBottomMM = CONFIG.squareLengthMM * 1.45;
       const totalWidthMM = CONFIG.squaresX * CONFIG.squareLengthMM + CONFIG.marginMM * 2;
-      const totalHeightMM = CONFIG.squaresY * CONFIG.squareLengthMM + CONFIG.marginMM * 2;
+      const totalHeightMM = CONFIG.squaresY * CONFIG.squareLengthMM + CONFIG.marginMM * 2 + extraTopMM + extraBottomMM;
 
       const screenWidthMM = (window.innerWidth * dpr) / ppmm;
       const screenHeightMM = (window.innerHeight * dpr) / ppmm;
@@ -106,9 +121,11 @@
       const actualSquareMM = CONFIG.squareLengthMM * scale;
       const actualMarkerMM = CONFIG.markerLengthMM * scale;
       const actualMarginMM = CONFIG.marginMM * scale;
+      const actualExtraTopMM = extraTopMM * scale;
+      const actualExtraBottomMM = extraBottomMM * scale;
 
       const canvasPhysW = Math.round((CONFIG.squaresX * actualSquareMM + actualMarginMM * 2) * ppmm);
-      const canvasPhysH = Math.round((CONFIG.squaresY * actualSquareMM + actualMarginMM * 2) * ppmm);
+      const canvasPhysH = Math.round((CONFIG.squaresY * actualSquareMM + actualMarginMM * 2 + actualExtraTopMM + actualExtraBottomMM) * ppmm);
 
       canvas.width = canvasPhysW;
       canvas.height = canvasPhysH;
@@ -118,17 +135,44 @@
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvasPhysW, canvasPhysH);
 
-      const offsetPx = actualMarginMM * ppmm;
+      const offsetX = actualMarginMM * ppmm;
+      const offsetY = (actualMarginMM + actualExtraTopMM) * ppmm;
       const sqPx = actualSquareMM * ppmm;
       const mkPx = actualMarkerMM * ppmm;
       const mkPadPx = (sqPx - mkPx) / 2;
 
-      let markerId = 0;
+      // 1. 顶部 RGB 脉冲色卡 + 2x2 视觉同步码
+      const stripY = actualMarginMM * ppmm;
+      const stripH = (actualExtraTopMM - actualMarginMM * 0.5) * ppmm;
+      const patchW = sqPx * 3.6;
 
+      ctx.fillStyle = state.patch;
+      ctx.fillRect(Math.round(offsetX), Math.round(stripY), Math.round(patchW), Math.round(stripH));
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = Math.max(2, Math.round(ppmm * 0.3));
+      ctx.strokeRect(Math.round(offsetX), Math.round(stripY), Math.round(patchW), Math.round(stripH));
+
+      const codeStartX = offsetX + sqPx * 3.8;
+      const codeTotalW = sqPx * 1.2;
+      const cellW = codeTotalW / 2;
+      const cellH = stripH / 2;
+      for (let i = 0; i < 4; i++) {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        ctx.fillStyle = state.codeBits[i] === 1 ? '#000000' : '#dcdcdc';
+        ctx.fillRect(
+          Math.round(codeStartX + col * cellW + 2),
+          Math.round(stripY + row * cellH + 2),
+          Math.round(cellW - 4),
+          Math.round(cellH - 4)
+        );
+      }
+
+      let markerId = 0;
       for (let r = 0; r < CONFIG.squaresY; r++) {
         for (let c = 0; c < CONFIG.squaresX; c++) {
-          const x = offsetPx + c * sqPx;
-          const y = offsetPx + r * sqPx;
+          const x = offsetX + c * sqPx;
+          const y = offsetY + r * sqPx;
           const isBlackSquare = ((r + c) % 2 === 0);
 
           if (isBlackSquare) {
@@ -160,6 +204,22 @@
           }
         }
       }
+
+      const grayBarY = offsetY + CONFIG.squaresY * sqPx + (actualExtraBottomMM * 0.18);
+      const grayBarH = actualExtraBottomMM * 0.82;
+      for (let c = 0; c < 5; c++) {
+        const gx = offsetX + c * sqPx;
+        ctx.fillStyle = GRAY_STEPS[c];
+        ctx.fillRect(Math.round(gx), Math.round(grayBarY), Math.ceil(sqPx), Math.round(grayBarH));
+      }
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = Math.max(2, Math.round(ppmm * 0.25));
+      ctx.strokeRect(
+        Math.round(offsetX),
+        Math.round(grayBarY),
+        Math.round(CONFIG.squaresX * sqPx),
+        Math.round(grayBarH)
+      );
     }
 
     let wakeLock = null;
@@ -193,6 +253,10 @@
       renderBoard();
       requestWakeLock();
       enterFullscreen();
+      setInterval(() => {
+        stateIdx = (stateIdx + 1) % COLOR_STATES.length;
+        renderBoard();
+      }, CONFIG.pulseIntervalMs);
     });
 
     document.addEventListener('pointerdown', handleInteraction, { passive: true });
